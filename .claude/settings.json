@@ -1,0 +1,21 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(flutter create *)",
+      "Bash(flutter analyze *)",
+      "Bash(flutter build *)",
+      "Bash(flutter devices *)",
+      "Bash(flutter run *)",
+      "Bash(python3 -c \"from PIL import Image, ImageDraw, ImageFilter; print\\('PIL OK'\\)\")",
+      "Bash(python3 scripts/gen_icon.py)",
+      "Bash(flutter pub *)",
+      "Bash(dart run *)",
+      "Bash(sed -i '' 's/<string>Calcula Top<\\\\/string>/<string>calculaTop<\\\\/string>/' ios/Runner/Info.plist)",
+      "Bash(sed -i '' 's|<key>CFBundleName</key>\\\\n\\\\t<string>calcula_top</string>|<key>CFBundleName</key>\\\\n\\\\t<string>calculaTop</string>|' ios/Runner/Info.plist)",
+      "Bash(gh auth *)",
+      "Bash(git init *)",
+      "Bash(git add *)",
+      "Bash(git commit -m ' *)"
+    ]
+  }
+}
