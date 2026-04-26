@@ -5,6 +5,14 @@ import 'app_theme.dart';
 import 'calc_button.dart';
 import 'calculator_engine.dart';
 
+// ── History entry ──────────────────────────────────────────────────────────
+class _HistoryEntry {
+  final String expression;
+  final String result;
+  const _HistoryEntry(this.expression, this.result);
+}
+
+// ── Main screen ────────────────────────────────────────────────────────────
 class CalculatorScreen extends StatefulWidget {
   const CalculatorScreen({super.key});
 
@@ -19,9 +27,12 @@ class _CalculatorScreenState extends State<CalculatorScreen>
   String _expression = '';
   String _result = '0';
   String _historyExpr = '';
+  String _liveResult = '';       // real-time evaluation while typing
   bool _justCalculated = false;
   bool _isScientific = false;
   bool _isInverse = false;
+
+  final List<_HistoryEntry> _history = [];
 
   late final AnimationController _sciCtrl;
   late final Animation<double> _sciAnim;
@@ -46,6 +57,31 @@ class _CalculatorScreenState extends State<CalculatorScreen>
     super.dispose();
   }
 
+  // ── Display helpers ────────────────────────────────────────────────────────
+
+  // While typing, if the expression already evaluates to something useful,
+  // show that as the main number and move the raw expression to the top line.
+  bool get _showingLive => !_justCalculated && _liveResult.isNotEmpty;
+
+  String get _topText => _showingLive ? _expression : _historyExpr;
+  String get _mainText => _showingLive ? _liveResult : _result;
+
+  void _updateLiveResult() {
+    if (_expression.isEmpty || _expression == '-') {
+      _liveResult = '';
+      return;
+    }
+    try {
+      final val = _engine.evaluate(_engine.autoClose(_expression));
+      final res = _engine.formatResult(val);
+      // Only show if it's different from what the user is currently typing
+      // (e.g. suppress when expression is just "5" — live result "5" adds nothing)
+      _liveResult = (res != _expression) ? res : '';
+    } catch (_) {
+      _liveResult = '';
+    }
+  }
+
   // ── Logic ──────────────────────────────────────────────────────────────────
 
   void _onButton(String action) {
@@ -55,12 +91,14 @@ class _CalculatorScreenState extends State<CalculatorScreen>
           _expression = '';
           _result = '0';
           _historyExpr = '';
+          _liveResult = '';
           _justCalculated = false;
         case '⌫':
           if (_expression.isNotEmpty) {
             _expression = _expression.substring(0, _expression.length - 1);
-            _result = _expression.isEmpty ? '0' : _expression;
             _historyExpr = '';
+            _result = _expression.isEmpty ? '0' : _expression;
+            _updateLiveResult();
           }
         case '=':
           _evaluate();
@@ -71,6 +109,7 @@ class _CalculatorScreenState extends State<CalculatorScreen>
             _expression += '/100';
             _result = _expression;
             _historyExpr = '';
+            _updateLiveResult();
           }
         case 'TOGGLE_SCI':
           _isScientific = !_isScientific;
@@ -88,14 +127,13 @@ class _CalculatorScreenState extends State<CalculatorScreen>
   void _append(String text) {
     if (_justCalculated) {
       _justCalculated = false;
-      if (!_isOp(text)) {
-        _expression = '';
-        _historyExpr = '';
-      }
+      _historyExpr = '';
+      if (!_isOp(text)) _expression = '';
     }
     _expression += text;
     _result = _expression;
     _historyExpr = '';
+    _updateLiveResult();
   }
 
   bool _isOp(String s) =>
@@ -107,13 +145,18 @@ class _CalculatorScreenState extends State<CalculatorScreen>
     try {
       final val = _engine.evaluate(closed);
       final res = _engine.formatResult(val);
+      // Save to history
+      _history.insert(0, _HistoryEntry(closed, res));
+      if (_history.length > 200) _history.removeLast();
       _historyExpr = closed;
       _result = res;
+      _liveResult = '';
       _expression = res;
       _justCalculated = true;
     } catch (_) {
       _historyExpr = _expression;
       _result = 'Error';
+      _liveResult = '';
       _expression = '';
       _justCalculated = false;
     }
@@ -125,6 +168,39 @@ class _CalculatorScreenState extends State<CalculatorScreen>
         ? _expression.substring(1)
         : '-$_expression';
     _result = _expression;
+    _historyExpr = '';
+    _updateLiveResult();
+  }
+
+  void _restoreFromHistory(_HistoryEntry entry) {
+    setState(() {
+      _expression = entry.result;
+      _result = entry.result;
+      _historyExpr = entry.expression;
+      _liveResult = '';
+      _justCalculated = true;
+    });
+  }
+
+  void _showHistory() {
+    if (_history.isEmpty) return;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _HistorySheet(
+        history: _history,
+        onSelect: (entry) {
+          Navigator.pop(context);
+          _restoreFromHistory(entry);
+        },
+        onClear: () {
+          Navigator.pop(context);
+          setState(() => _history.clear());
+        },
+      ),
+    );
   }
 
   // ── Button definitions ─────────────────────────────────────────────────────
@@ -224,7 +300,6 @@ class _CalculatorScreenState extends State<CalculatorScreen>
       padding: const EdgeInsets.fromLTRB(22, 10, 18, 4),
       child: Row(
         children: [
-          // Branding
           RichText(
             text: const TextSpan(
               style: TextStyle(
@@ -234,18 +309,15 @@ class _CalculatorScreenState extends State<CalculatorScreen>
               ),
               children: [
                 TextSpan(
-                  text: 'CALCULA',
-                  style: TextStyle(color: AppColors.textDim),
-                ),
+                    text: 'CALCULA',
+                    style: TextStyle(color: AppColors.textDim)),
                 TextSpan(
-                  text: 'TOP',
-                  style: TextStyle(color: AppColors.textMuted),
-                ),
+                    text: 'TOP',
+                    style: TextStyle(color: AppColors.textMuted)),
               ],
             ),
           ),
           const Spacer(),
-          // Scientific mode toggle
           _SciToggleButton(
             active: _isScientific,
             onTap: () => _onButton('TOGGLE_SCI'),
@@ -256,144 +328,155 @@ class _CalculatorScreenState extends State<CalculatorScreen>
   }
 
   Widget _buildDisplay() {
-    final isError = _result == 'Error';
-    return Container(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [AppColors.surface, AppColors.surfaceAlt],
+    final isError = _mainText == 'Error';
+    return GestureDetector(
+      // Swipe up to open history
+      onVerticalDragEnd: (d) {
+        if ((d.primaryVelocity ?? 0) < -400) _showHistory();
+      },
+      child: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [AppColors.surface, AppColors.surfaceAlt],
+          ),
         ),
-      ),
-      child: Stack(
-        children: [
-          // Subtle top fade from background
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            height: 40,
-            child: Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    AppColors.background.withAlpha(200),
-                    Colors.transparent,
-                  ],
+        child: Stack(
+          children: [
+            // Top fade
+            Positioned(
+              top: 0, left: 0, right: 0, height: 40,
+              child: Container(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      AppColors.background.withAlpha(200),
+                      Colors.transparent,
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
-          // Bottom border glow
-          Positioned(
-            bottom: 0,
-            left: 0,
-            right: 0,
-            height: 1,
-            child: Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    Colors.transparent,
-                    AppColors.textDim.withAlpha(180),
-                    Colors.transparent,
-                  ],
+            // Bottom divider
+            Positioned(
+              bottom: 0, left: 0, right: 0, height: 1,
+              child: Container(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [
+                      Colors.transparent,
+                      AppColors.textDim.withAlpha(180),
+                      Colors.transparent,
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
-          // Content
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 8, 24, 20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                // Top row: DEG/RAD badge + backspace
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    // DEG / RAD badge (scientific mode only)
-                    AnimatedOpacity(
-                      opacity: _isScientific ? 1.0 : 0.0,
-                      duration: const Duration(milliseconds: 250),
-                      child: _BadgeChip(
-                        label: _engine.isDegrees ? 'DEG' : 'RAD',
-                        onTap: () => _onButton('TOGGLE_DEG'),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 8, 24, 20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  // Top bar: DEG/RAD badge  |  history + backspace
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      AnimatedOpacity(
+                        opacity: _isScientific ? 1.0 : 0.0,
+                        duration: const Duration(milliseconds: 250),
+                        child: _BadgeChip(
+                          label: _engine.isDegrees ? 'DEG' : 'RAD',
+                          onTap: () => _onButton('TOGGLE_DEG'),
+                        ),
+                      ),
+                      Row(
+                        children: [
+                          _HistoryIconBtn(
+                            hasHistory: _history.isNotEmpty,
+                            onTap: _showHistory,
+                          ),
+                          const SizedBox(width: 8),
+                          _BackspaceBtn(onTap: () => _onButton('⌫')),
+                        ],
+                      ),
+                    ],
+                  ),
+                  const Spacer(),
+
+                  // Top expression line (history expr or raw expression during live)
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 200),
+                    child: _topText.isEmpty
+                        ? const SizedBox.shrink()
+                        : Align(
+                            key: ValueKey(_topText),
+                            alignment: Alignment.centerRight,
+                            child: Text(
+                              _topText,
+                              style: const TextStyle(
+                                color: AppColors.textMuted,
+                                fontSize: 18,
+                                fontWeight: FontWeight.w300,
+                                letterSpacing: -0.2,
+                              ),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.right,
+                            ),
+                          ),
+                  ),
+                  const SizedBox(height: 2),
+
+                  // Main number — live result or final result
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 160),
+                    transitionBuilder: (child, anim) => FadeTransition(
+                      opacity: anim,
+                      child: SlideTransition(
+                        position: Tween<Offset>(
+                          begin: const Offset(0, 0.12),
+                          end: Offset.zero,
+                        ).animate(CurvedAnimation(
+                            parent: anim, curve: Curves.easeOut)),
+                        child: child,
                       ),
                     ),
-                    _BackspaceBtn(onTap: () => _onButton('⌫')),
-                  ],
-                ),
-                const Spacer(),
-                // Expression history
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 220),
-                  child: _historyExpr.isEmpty
-                      ? const SizedBox.shrink()
-                      : Align(
-                          key: ValueKey(_historyExpr),
-                          alignment: Alignment.centerRight,
-                          child: Text(
-                            _historyExpr,
-                            style: const TextStyle(
-                              color: AppColors.textMuted,
-                              fontSize: 18,
-                              fontWeight: FontWeight.w300,
-                              letterSpacing: -0.2,
-                            ),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.right,
+                    child: Align(
+                      key: ValueKey(_mainText),
+                      alignment: Alignment.centerRight,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: Text(
+                          _mainText,
+                          style: TextStyle(
+                            color: isError
+                                ? Colors.redAccent.shade200
+                                : _showingLive
+                                    // live preview: slightly muted orange tint
+                                    ? const Color(0xFFFFD0A0)
+                                    : AppColors.textPrimary,
+                            fontSize: 78,
+                            fontWeight: FontWeight.w100,
+                            letterSpacing: -4,
+                            height: 1.0,
                           ),
                         ),
-                ),
-                const SizedBox(height: 2),
-                // Main result number
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 180),
-                  transitionBuilder: (child, anim) => FadeTransition(
-                    opacity: anim,
-                    child: SlideTransition(
-                      position: Tween<Offset>(
-                        begin: const Offset(0, 0.15),
-                        end: Offset.zero,
-                      ).animate(CurvedAnimation(
-                          parent: anim, curve: Curves.easeOut)),
-                      child: child,
-                    ),
-                  ),
-                  child: Align(
-                    key: ValueKey(_result),
-                    alignment: Alignment.centerRight,
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerRight,
-                      child: Text(
-                        _result,
-                        style: TextStyle(
-                          color: isError
-                              ? Colors.redAccent.shade200
-                              : AppColors.textPrimary,
-                          fontSize: 78,
-                          fontWeight: FontWeight.w100,
-                          letterSpacing: -4,
-                          height: 1.0,
-                        ),
                       ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
 
-  // Returns a bare Row – caller wraps in SizedBox with the correct height.
   Widget _buildRowWidget(List<CalcButtonData> row, double fontSize) {
     return Row(
       children: row
@@ -438,13 +521,10 @@ class _CalculatorScreenState extends State<CalculatorScreen>
   Widget build(BuildContext context) {
     final mq = MediaQuery.of(context);
     final usable = mq.size.height - mq.padding.top - mq.padding.bottom;
-
-    // Button heights: large in basic mode, smaller in sci mode.
-    // Calculated so 8 rows fit comfortably at the sci end.
     const headerH = 52.0;
     final pool = (usable - headerH) * 0.70;
     final basicBtnH = (pool / 5).clamp(60.0, 96.0);
-    final sciBtnH   = (pool / 8).clamp(48.0, 72.0);
+    final sciBtnH = (pool / 8).clamp(48.0, 72.0);
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
@@ -460,25 +540,16 @@ class _CalculatorScreenState extends State<CalculatorScreen>
             ),
           ),
           child: SafeArea(
-            // AnimatedBuilder rebuilds every frame so button heights and font
-            // sizes interpolate smoothly during the mode-switch animation.
             child: AnimatedBuilder(
               animation: _sciAnim,
               builder: (context, _) {
-                final t      = _sciAnim.value;
-                final btnH   = lerpDouble(basicBtnH, sciBtnH, t)!;
-                final fs     = lerpDouble(24.0, 16.0, t)!;
-
+                final t = _sciAnim.value;
+                final btnH = lerpDouble(basicBtnH, sciBtnH, t)!;
+                final fs = lerpDouble(24.0, 16.0, t)!;
                 return Column(
                   children: [
-                    // Header – fixed
                     SizedBox(height: headerH, child: _buildHeader()),
-
-                    // Display – Expanded: absorbs whatever space the buttons
-                    // don't need, so nothing ever overflows.
                     Expanded(child: _buildDisplay()),
-
-                    // Scientific rows – height animates 0 → 3*btnH
                     ClipRect(
                       child: SizedBox(
                         height: t * btnH * 3,
@@ -492,16 +563,9 @@ class _CalculatorScreenState extends State<CalculatorScreen>
                         ),
                       ),
                     ),
-
-                    // Basic rows – fixed height that shrinks with sci mode
-                    ..._basicRows.map((r) => SizedBox(
-                          height: btnH,
-                          child: _buildRowWidget(r, fs),
-                        )),
-                    SizedBox(
-                      height: btnH,
-                      child: _buildBottomWidget(fs),
-                    ),
+                    ..._basicRows.map((r) =>
+                        SizedBox(height: btnH, child: _buildRowWidget(r, fs))),
+                    SizedBox(height: btnH, child: _buildBottomWidget(fs)),
                   ],
                 );
               },
@@ -533,11 +597,9 @@ class _SciToggleButton extends StatelessWidget {
         decoration: BoxDecoration(
           gradient: active
               ? const LinearGradient(
-                  colors: [Color(0xFF7048F0), Color(0xFF5030C8)],
-                )
+                  colors: [Color(0xFF7048F0), Color(0xFF5030C8)])
               : const LinearGradient(
-                  colors: [Color(0xFF252540), Color(0xFF1C1C38)],
-                ),
+                  colors: [Color(0xFF252540), Color(0xFF1C1C38)]),
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
             color: active
@@ -557,9 +619,7 @@ class _SciToggleButton extends StatelessWidget {
         child: Text(
           'SCI',
           style: TextStyle(
-            color: active
-                ? Colors.white
-                : const Color(0xFFAAAAAA),
+            color: active ? Colors.white : const Color(0xFFAAAAAA),
             fontSize: 12,
             fontWeight: FontWeight.w700,
             letterSpacing: 1.2,
@@ -587,7 +647,8 @@ class _BadgeChip extends StatelessWidget {
         decoration: BoxDecoration(
           color: AppColors.surface,
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: AppColors.textDim.withAlpha(140), width: 1),
+          border:
+              Border.all(color: AppColors.textDim.withAlpha(140), width: 1),
         ),
         child: Text(
           label,
@@ -597,6 +658,41 @@ class _BadgeChip extends StatelessWidget {
             fontWeight: FontWeight.w600,
             letterSpacing: 1.0,
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HistoryIconBtn extends StatelessWidget {
+  final bool hasHistory;
+  final VoidCallback onTap;
+  const _HistoryIconBtn({required this.hasHistory, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: () {
+        if (hasHistory) {
+          HapticFeedback.lightImpact();
+          onTap();
+        }
+      },
+      child: Container(
+        width: 44,
+        height: 36,
+        decoration: BoxDecoration(
+          color: AppColors.surface.withAlpha(hasHistory ? 120 : 60),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: AppColors.textDim.withAlpha(hasHistory ? 140 : 60),
+            width: 0.8,
+          ),
+        ),
+        child: Icon(
+          Icons.history_rounded,
+          color: hasHistory ? AppColors.textMuted : AppColors.textDim,
+          size: 18,
         ),
       ),
     );
@@ -685,17 +781,11 @@ class _WideZeroButtonState extends State<_WideZeroButton> {
               begin: const Alignment(-1, -1),
               end: const Alignment(0.6, 1),
               colors: _pressed
-                  ? [
-                      AppColors.numTop.withAlpha(160),
-                      AppColors.numBot.withAlpha(160),
-                    ]
+                  ? [AppColors.numTop.withAlpha(160), AppColors.numBot.withAlpha(160)]
                   : [AppColors.numTop, AppColors.numBot],
             ),
             borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: Colors.white.withAlpha(12),
-              width: 0.6,
-            ),
+            border: Border.all(color: Colors.white.withAlpha(12), width: 0.6),
             boxShadow: [
               BoxShadow(
                 color: Colors.black.withAlpha(_pressed ? 60 : 130),
@@ -716,6 +806,187 @@ class _WideZeroButtonState extends State<_WideZeroButton> {
               height: 1,
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+// ── History bottom sheet ───────────────────────────────────────────────────
+
+class _HistorySheet extends StatelessWidget {
+  final List<_HistoryEntry> history;
+  final void Function(_HistoryEntry) onSelect;
+  final VoidCallback onClear;
+
+  const _HistorySheet({
+    required this.history,
+    required this.onSelect,
+    required this.onClear,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return DraggableScrollableSheet(
+      initialChildSize: 0.58,
+      minChildSize: 0.30,
+      maxChildSize: 0.92,
+      snap: true,
+      snapSizes: const [0.58, 0.92],
+      builder: (context, scrollCtrl) {
+        return Container(
+          decoration: const BoxDecoration(
+            color: AppColors.surface,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+          ),
+          child: Column(
+            children: [
+              // Drag handle
+              Container(
+                margin: const EdgeInsets.only(top: 12, bottom: 4),
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: AppColors.textDim,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              // Header
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 22, vertical: 10),
+                child: Row(
+                  children: [
+                    const Icon(Icons.history_rounded,
+                        color: AppColors.textMuted, size: 20),
+                    const SizedBox(width: 10),
+                    const Text(
+                      'History',
+                      style: TextStyle(
+                        color: AppColors.textPrimary,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const Spacer(),
+                    GestureDetector(
+                      onTap: onClear,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Colors.redAccent.withAlpha(25),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                              color: Colors.redAccent.withAlpha(60), width: 1),
+                        ),
+                        child: const Text(
+                          'Clear',
+                          style: TextStyle(
+                            color: Colors.redAccent,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              // Divider
+              Container(
+                height: 1,
+                color: AppColors.textDim.withAlpha(80),
+              ),
+              // List
+              Expanded(
+                child: ListView.separated(
+                  controller: scrollCtrl,
+                  padding: const EdgeInsets.only(bottom: 24),
+                  itemCount: history.length,
+                  separatorBuilder: (context, index) => Container(
+                    height: 1,
+                    margin: const EdgeInsets.symmetric(horizontal: 20),
+                    color: AppColors.textDim.withAlpha(50),
+                  ),
+                  itemBuilder: (_, i) => _HistoryItem(
+                    entry: history[i],
+                    onTap: () => onSelect(history[i]),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _HistoryItem extends StatefulWidget {
+  final _HistoryEntry entry;
+  final VoidCallback onTap;
+  const _HistoryItem({required this.entry, required this.onTap});
+
+  @override
+  State<_HistoryItem> createState() => _HistoryItemState();
+}
+
+class _HistoryItemState extends State<_HistoryItem> {
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTapDown: (_) {
+        HapticFeedback.selectionClick();
+        setState(() => _pressed = true);
+      },
+      onTapUp: (_) {
+        setState(() => _pressed = false);
+        widget.onTap();
+      },
+      onTapCancel: () => setState(() => _pressed = false),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 120),
+        color: _pressed
+            ? Colors.white.withAlpha(12)
+            : Colors.transparent,
+        padding:
+            const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            // Expression
+            Expanded(
+              child: Text(
+                widget.entry.expression,
+                style: const TextStyle(
+                  color: AppColors.textMuted,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w300,
+                  letterSpacing: -0.2,
+                ),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: 16),
+            // Result
+            Text(
+              widget.entry.result,
+              style: const TextStyle(
+                color: AppColors.textPrimary,
+                fontSize: 26,
+                fontWeight: FontWeight.w200,
+                letterSpacing: -1,
+              ),
+            ),
+            const SizedBox(width: 4),
+            // Restore arrow
+            const Icon(Icons.north_west_rounded,
+                color: AppColors.textDim, size: 14),
+          ],
         ),
       ),
     );
